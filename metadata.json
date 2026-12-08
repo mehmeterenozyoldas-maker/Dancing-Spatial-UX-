@@ -1,0 +1,6 @@
+{
+  "name": "NØDE 2035",
+  "description": "Minimal-Scandinavian node-based generative 3D art tool and multi-window spatial simulation studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
