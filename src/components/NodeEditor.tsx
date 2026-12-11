@@ -331,7 +331,7 @@ export const NodeEditor: React.FC<NodeEditorProps> = ({ windowCount }) => {
     ? 'h-9'
     : isNodeEditorExpanded
       ? 'h-[60vh]'
-      : 'h-72';
+      : 'h-[322px]';
 
   return (
     <section
@@ -662,7 +662,7 @@ export const NodeEditor: React.FC<NodeEditorProps> = ({ windowCount }) => {
                     )}
 
                     {node.kind === 'verlet-solver' && (
-                      <div className="mt-1 pt-1.5 border-t border-[#1D1D1D] flex flex-col gap-0.5 text-[10px] font-mono tabular-nums">
+                      <div className="mt-0.5 pt-1 border-t border-[#1D1D1D] flex flex-col gap-0.5 text-[10px] font-mono tabular-nums">
                         <div className="flex items-center justify-between">
                           <span className="text-[#555555]">CHOREO</span>
                           <span className="text-[#F5A623] uppercase">{motionPreset}</span>
@@ -727,7 +727,7 @@ export const NodeEditor: React.FC<NodeEditorProps> = ({ windowCount }) => {
                           value={geometryNote}
                           onChange={(e) => setGeometryNote(e.target.value)}
                           aria-label="Node Geometry Notes"
-                          rows={2}
+                          rows={3}
                           className="w-full bg-[#0A0A0A] border border-[#2A2A2A] focus:border-[#F5A623] px-2 py-1 text-[11px] leading-snug text-[#EDEDED] resize-y focus:outline-none"
                         />
                       </div>

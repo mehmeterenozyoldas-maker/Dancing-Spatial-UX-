@@ -85,6 +85,26 @@ export const SidebarRight: React.FC = () => {
   const setShowFieldLines = useSimStore((s) => s.setShowFieldLines);
   const showInterferometer = useSimStore((s) => s.showInterferometer);
   const setShowInterferometer = useSimStore((s) => s.setShowInterferometer);
+  const showReflector = useSimStore((s) => s.showReflector);
+  const setShowReflector = useSimStore((s) => s.setShowReflector);
+  const floorReflectivity = useSimStore((s) => s.floorReflectivity);
+  const setFloorReflectivity = useSimStore((s) => s.setFloorReflectivity);
+  const showShadows = useSimStore((s) => s.showShadows);
+  const setShowShadows = useSimStore((s) => s.setShowShadows);
+  const showGodRays = useSimStore((s) => s.showGodRays);
+  const setShowGodRays = useSimStore((s) => s.setShowGodRays);
+  const godRayIntensity = useSimStore((s) => s.godRayIntensity);
+  const setGodRayIntensity = useSimStore((s) => s.setGodRayIntensity);
+  const showRibbons = useSimStore((s) => s.showRibbons);
+  const setShowRibbons = useSimStore((s) => s.setShowRibbons);
+  const ribbonLength = useSimStore((s) => s.ribbonLength);
+  const setRibbonLength = useSimStore((s) => s.setRibbonLength);
+  const ribbonOpacity = useSimStore((s) => s.ribbonOpacity);
+  const setRibbonOpacity = useSimStore((s) => s.setRibbonOpacity);
+  const toneCurve = useSimStore((s) => s.toneCurve);
+  const setToneCurve = useSimStore((s) => s.setToneCurve);
+  const autoFocusLock = useSimStore((s) => s.autoFocusLock);
+  const setAutoFocusLock = useSimStore((s) => s.setAutoFocusLock);
   const showParticles = useSimStore((s) => s.showParticles);
   const setShowParticles = useSimStore((s) => s.setShowParticles);
   const showSkeleton = useSimStore((s) => s.showSkeleton);
@@ -107,6 +127,8 @@ export const SidebarRight: React.FC = () => {
   const setDanceStyle = useSimStore((s) => s.setDanceStyle);
   const danceBpm = useSimStore((s) => s.danceBpm);
   const setDanceBpm = useSimStore((s) => s.setDanceBpm);
+  const audioGain = useSimStore((s) => s.audioGain);
+  const setAudioGain = useSimStore((s) => s.setAudioGain);
   const noiseScale = useSimStore((s) => s.noiseScale);
   const setNoiseScale = useSimStore((s) => s.setNoiseScale);
 
@@ -193,11 +215,71 @@ export const SidebarRight: React.FC = () => {
       </div>
 
       <div className="flex-1 overflow-y-auto divide-y divide-[#1D1D1D]">
-        {/* Display */}
+        {/* Stage, Planar Mirror & Volumetrics */}
         <div className="p-3 flex flex-col gap-2">
           <div className="text-[10px] font-mono text-[#555555] tracking-wider">
-            STAGE &amp; FIELDS
+            CHAMBER &amp; VOLUMETRICS
           </div>
+          <ToggleRow
+            label="Planar Floor Mirror"
+            checked={showReflector}
+            onChange={setShowReflector}
+          />
+          <SliderRow
+            id="inspector-reflectivity"
+            label="Mirror Reflectivity"
+            value={floorReflectivity}
+            min={0.05}
+            max={1.0}
+            step={0.05}
+            decimals={2}
+            onChange={setFloorReflectivity}
+          />
+          <ToggleRow
+            label="Dynamic Soft Shadows"
+            checked={showShadows}
+            onChange={setShowShadows}
+          />
+          <ToggleRow
+            label="Volumetric God-Rays"
+            checked={showGodRays}
+            onChange={setShowGodRays}
+          />
+          <SliderRow
+            id="inspector-godray-density"
+            label="God-Ray Intensity"
+            value={godRayIntensity}
+            min={0.0}
+            max={1.5}
+            step={0.05}
+            decimals={2}
+            onChange={setGodRayIntensity}
+          />
+          <ToggleRow
+            label="Silk Motion Ribbons"
+            checked={showRibbons}
+            onChange={setShowRibbons}
+          />
+          <SliderRow
+            id="inspector-ribbon-length"
+            label="Ribbon Persistence"
+            value={ribbonLength}
+            min={8}
+            max={48}
+            step={2}
+            decimals={0}
+            onChange={setRibbonLength}
+          />
+          <SliderRow
+            id="inspector-ribbon-opacity"
+            label="Ribbon Glow"
+            value={ribbonOpacity}
+            min={0.1}
+            max={1.4}
+            step={0.05}
+            decimals={2}
+            onChange={setRibbonOpacity}
+          />
           <ToggleRow
             label="Exoskeleton Core"
             checked={showExoskeleton}
@@ -275,6 +357,16 @@ export const SidebarRight: React.FC = () => {
             step={2}
             decimals={0}
             onChange={setDanceBpm}
+          />
+          <SliderRow
+            id="inspector-audio-gain"
+            label="Master Audio Gain"
+            value={audioGain}
+            min={0.0}
+            max={1.0}
+            step={0.05}
+            decimals={2}
+            onChange={setAudioGain}
           />
           <div className="flex flex-col gap-1">
             <label htmlFor="inspector-motion-preset" className="text-[11px] text-[#888888]">
@@ -489,11 +581,47 @@ export const SidebarRight: React.FC = () => {
           />
         </div>
 
-        {/* Spectral Optics & Post-Processing */}
+        {/* Spectral Optics & Filmic Grading */}
         <div className="p-3 flex flex-col gap-2.5">
           <div className="text-[10px] font-mono text-[#555555] tracking-wider">
-            SPECTRAL OPTICS
+            FILMIC GRADING &amp; OPTICS
           </div>
+          <div className="flex flex-col gap-1">
+            <span className="text-[11px] text-[#888888]">Tone Mapping Curve</span>
+            <div className="grid grid-cols-2 bg-[#0A0A0A] border border-[#222222] p-0.5">
+              <button
+                type="button"
+                onClick={() => setToneCurve('agx')}
+                aria-pressed={toneCurve === 'agx'}
+                className={`py-1 text-[10px] font-mono transition-colors ${
+                  toneCurve === 'agx'
+                    ? 'bg-[#EDEDED] text-[#050505] font-medium'
+                    : 'text-[#888888] hover:text-[#EDEDED]'
+                }`}
+                data-testid="tone-agx-btn"
+              >
+                AgX FILMIC
+              </button>
+              <button
+                type="button"
+                onClick={() => setToneCurve('aces')}
+                aria-pressed={toneCurve === 'aces'}
+                className={`py-1 text-[10px] font-mono transition-colors ${
+                  toneCurve === 'aces'
+                    ? 'bg-[#EDEDED] text-[#050505] font-medium'
+                    : 'text-[#888888] hover:text-[#EDEDED]'
+                }`}
+                data-testid="tone-aces-btn"
+              >
+                ACES
+              </button>
+            </div>
+          </div>
+          <ToggleRow
+            label="Auto-Focus Core Lock"
+            checked={autoFocusLock}
+            onChange={setAutoFocusLock}
+          />
           <SliderRow
             id="inspector-exposure"
             label="Tone Exposure"

@@ -133,7 +133,24 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({ selfId, windows }) => 
               </span>
             </button>
 
-            {/* Camera */}
+            {/* Silk Motion Ribbons */}
+            <button
+              type="button"
+              onClick={() => setSelectedOutlinerId('silk-ribbons')}
+              className={`w-full flex items-center justify-between gap-1.5 px-2 py-1 text-left transition-colors ${
+                selectedOutlinerId === 'silk-ribbons'
+                  ? 'bg-[#1D1D1D] text-[#F5A623]'
+                  : 'text-[#CCCCCC] hover:bg-[#181818]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">Silk Ribbons</span>
+              </span>
+              <span className="text-[10px] font-mono text-[#666666]">5</span>
+            </button>
+
+            {/* Director Camera */}
             <button
               type="button"
               onClick={() => setSelectedOutlinerId('camera-rig')}
@@ -145,14 +162,14 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({ selfId, windows }) => 
             >
               <span className="inline-flex items-center gap-1.5 truncate">
                 <Camera className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">Camera_01</span>
+                <span className="truncate">Director_Cam</span>
               </span>
               <span className="text-[10px] font-mono text-[#666666] uppercase">
                 {cameraMode}
               </span>
             </button>
 
-            {/* Post-Processing */}
+            {/* Post-Processing & Stage Mirror */}
             <button
               type="button"
               onClick={() => setSelectedOutlinerId('post-fx')}
@@ -164,7 +181,7 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({ selfId, windows }) => 
             >
               <span className="inline-flex items-center gap-1.5 truncate">
                 <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">Bloom + Bokeh</span>
+                <span className="truncate">Mirror + God-Rays</span>
               </span>
             </button>
 

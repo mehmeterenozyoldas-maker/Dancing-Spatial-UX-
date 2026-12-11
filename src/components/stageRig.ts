@@ -41,6 +41,8 @@ export function createExoskeletonRig(maxBones = 24): ExoskeletonRig {
   });
   const boneMesh = new THREE.InstancedMesh(boneGeo, boneMat, maxBones);
   boneMesh.frustumCulled = false;
+  boneMesh.castShadow = true;
+  boneMesh.receiveShadow = true;
   boneMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 
   const jointGeo = new THREE.OctahedronGeometry(1.0, 1);
@@ -53,6 +55,7 @@ export function createExoskeletonRig(maxBones = 24): ExoskeletonRig {
   });
   const jointMesh = new THREE.InstancedMesh(jointGeo, jointMat, maxBones * 2);
   jointMesh.frustumCulled = false;
+  jointMesh.castShadow = true;
   jointMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 
   // Nested core harmonic crystal + geodesic wireframe cage
@@ -197,6 +200,7 @@ export function createGyroscopeCage(): GyroscopeCage {
   });
   const ringOuter = new THREE.Mesh(outerGeo, outerMat);
   ringOuter.rotation.set(0.42, 0.25, -0.18);
+  ringOuter.castShadow = true;
   group.add(ringOuter);
 
   // Mid brushed-titanium calibrated gimbal ring + vernier ticks
@@ -208,6 +212,7 @@ export function createGyroscopeCage(): GyroscopeCage {
   });
   const ringMid = new THREE.Mesh(midGeo, midMat);
   ringMid.rotation.set(-0.58, 0.35, 0.32);
+  ringMid.castShadow = true;
 
   const tickGeo = new THREE.BoxGeometry(0.014, 0.068, 0.014);
   const tickMat = new THREE.MeshStandardMaterial({
@@ -239,6 +244,7 @@ export function createGyroscopeCage(): GyroscopeCage {
   });
   const ringInner = new THREE.Mesh(innerGeo, innerMat);
   ringInner.rotation.set(0.88, -0.42, 0.15);
+  ringInner.castShadow = true;
   group.add(ringInner);
 
   // Glowing orbital beacon satellites mounted on the tilted rings
@@ -299,58 +305,180 @@ export function updateGyroscopeCage(
 }
 
 /**
- * Creates a smooth volumetric overhead projector god-ray cone with Fresnel silhouette
- * falloff so cylinder edges are completely invisible from every camera angle.
+ * Creates a smooth volumetric multi-beam projector god-ray array (primary overhead shaft +
+ * 3 angled sweeping truss shafts) with view-angle Fresnel edge falloff and audio-reactive caustics.
  */
-export function createVolumetricLightCone(): {
-  mesh: THREE.Mesh;
+export function createVolumetricProjectorArray(): {
+  group: THREE.Group;
   material: THREE.ShaderMaterial;
+  rimMaterial: THREE.ShaderMaterial;
+  sideShafts: THREE.Mesh[];
   dispose: () => void;
 } {
-  const geo = new THREE.CylinderGeometry(0.42, 3.45, 6.4, 48, 1, true);
+  const group = new THREE.Group();
+  const mainGeo = new THREE.CylinderGeometry(0.42, 3.55, 6.6, 48, 1, true);
+  const sideGeo = new THREE.CylinderGeometry(0.16, 1.95, 7.2, 32, 1, true);
+
+  const makeShaftMat = (baseIntensity: number, isAccentWeighted: boolean) =>
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uAccentColor: { value: new THREE.Color(0xf5a623) },
+        uRimColor: { value: new THREE.Color(0x6395ff) },
+        uIntensity: { value: baseIntensity },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vViewNormal;
+        varying vec3 vViewPos;
+        void main() {
+          vUv = uv;
+          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+          vViewPos = mvPos.xyz;
+          vViewNormal = normalize(normalMatrix * normal);
+          gl_Position = projectionMatrix * mvPos;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uAccentColor;
+        uniform vec3 uRimColor;
+        uniform float uIntensity;
+        varying vec2 vUv;
+        varying vec3 vViewNormal;
+        varying vec3 vViewPos;
+
+        void main() {
+          vec3 viewDir = normalize(-vViewPos);
+          // View-angle Fresnel edge fade removes hard silhouette lines on every cone
+          float ndv = abs(dot(normalize(vViewNormal), viewDir));
+          float edgeFade = pow(ndv, 1.65);
+
+          // Smooth top-to-bottom atmospheric attenuation with bright upper projector emitter apex
+          float verticalFade = smoothstep(0.0, 0.34, vUv.y) * smoothstep(1.0, 0.74, vUv.y);
+          float apexBoost = 1.0 + smoothstep(0.35, 1.0, vUv.y) * 0.55;
+
+          // Animated atmospheric dust & caustic light curtains
+          float rayA = 0.5 + 0.5 * sin(vUv.x * 37.699 + uTime * 0.48);
+          float rayB = 0.5 + 0.5 * cos(vUv.x * 18.849 - uTime * 0.34);
+          float shafts = 0.44 + 0.56 * rayA * rayB;
+
+          vec3 tint = ${
+            isAccentWeighted
+              ? 'mix(uAccentColor, uRimColor, 0.34)'
+              : 'mix(uRimColor, uAccentColor, 0.48)'
+          };
+          float alpha = edgeFade * verticalFade * apexBoost * shafts * uIntensity;
+          gl_FragColor = vec4(tint, alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+
+  const material = makeShaftMat(0.28, false);
+  const rimMaterial = makeShaftMat(0.22, true);
+
+  const mainMesh = new THREE.Mesh(mainGeo, material);
+  mainMesh.position.set(0, 1.56, 0);
+  mainMesh.frustumCulled = false;
+  group.add(mainMesh);
+
+  // 3 angled architectural truss spotlight cones slicing diagonally across the stage
+  const sideShafts: THREE.Mesh[] = [];
+  const angles = [0.4, 2.5, 4.6];
+  for (let i = 0; i < angles.length; i++) {
+    const a = angles[i];
+    const shaft = new THREE.Mesh(sideGeo, rimMaterial);
+    shaft.position.set(Math.cos(a) * 1.45, 1.45, Math.sin(a) * 1.45);
+    shaft.rotation.z = Math.cos(a) * 0.36;
+    shaft.rotation.x = -Math.sin(a) * 0.36;
+    shaft.frustumCulled = false;
+    group.add(shaft);
+    sideShafts.push(shaft);
+  }
+
+  return {
+    group,
+    material,
+    rimMaterial,
+    sideShafts,
+    dispose: () => {
+      mainGeo.dispose();
+      sideGeo.dispose();
+      material.dispose();
+      rimMaterial.dispose();
+    },
+  };
+}
+
+// Keep legacy export alias so existing imports remain intact if referenced
+export const createVolumetricLightCone = createVolumetricProjectorArray;
+
+export interface SilkRibbonMeshObject {
+  mesh: THREE.Mesh;
+  geometry: THREE.BufferGeometry;
+  material: THREE.ShaderMaterial;
+  dispose: () => void;
+}
+
+/**
+ * Builds the GPU triangle-strip ShaderMaterial & BufferGeometry for flowing extremity silk ribbons.
+ */
+export function createSilkRibbonMesh(
+  maxVertices: number,
+  indices: Uint16Array,
+  uvs: Float32Array
+): SilkRibbonMeshObject {
+  const geometry = new THREE.BufferGeometry();
+  const posAttr = new THREE.BufferAttribute(new Float32Array(maxVertices * 3), 3);
+  posAttr.setUsage(THREE.DynamicDrawUsage);
+  const alphaAttr = new THREE.BufferAttribute(new Float32Array(maxVertices), 1);
+  alphaAttr.setUsage(THREE.DynamicDrawUsage);
+
+  geometry.setAttribute('position', posAttr);
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setAttribute('aAlpha', alphaAttr);
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+
   const material = new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
+      uOpacity: { value: 0.86 },
       uAccentColor: { value: new THREE.Color(0xf5a623) },
-      uIntensity: { value: 0.14 },
+      uRimColor: { value: new THREE.Color(0x6395ff) },
     },
     vertexShader: `
+      attribute float aAlpha;
       varying vec2 vUv;
-      varying vec3 vViewNormal;
-      varying vec3 vViewPos;
+      varying float vAlpha;
       void main() {
         vUv = uv;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        vViewPos = mvPos.xyz;
-        vViewNormal = normalize(normalMatrix * normal);
-        gl_Position = projectionMatrix * mvPos;
+        vAlpha = aAlpha;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }
     `,
     fragmentShader: `
       uniform float uTime;
+      uniform float uOpacity;
       uniform vec3 uAccentColor;
-      uniform float uIntensity;
+      uniform vec3 uRimColor;
       varying vec2 vUv;
-      varying vec3 vViewNormal;
-      varying vec3 vViewPos;
+      varying float vAlpha;
 
       void main() {
-        vec3 viewDir = normalize(-vViewPos);
-        // Edge fade removes hard silhouette lines on cylinder cone
-        float ndv = abs(dot(normalize(vViewNormal), viewDir));
-        float edgeFade = pow(ndv, 2.35);
-
-        // Smooth top-to-bottom atmospheric attenuation
-        float verticalFade = smoothstep(0.0, 0.38, vUv.y) * smoothstep(1.0, 0.72, vUv.y);
-
-        // Subtle animated atmospheric dust & caustic light shafts
-        float rayA = 0.5 + 0.5 * sin(vUv.x * 37.699 + uTime * 0.45);
-        float rayB = 0.5 + 0.5 * cos(vUv.x * 18.849 - uTime * 0.32);
-        float shafts = 0.65 + 0.35 * rayA * rayB;
-
-        vec3 tint = mix(vec3(0.42, 0.58, 0.85), uAccentColor, 0.42);
-        float alpha = edgeFade * verticalFade * shafts * uIntensity;
-        gl_FragColor = vec4(tint, alpha);
+        if (vAlpha <= 0.004) discard;
+        // Soft silky cross-sectional core falloff (vUv.y = 0..1 across width)
+        float edgeMask = sin(vUv.y * 3.14159265);
+        float coreSheen = pow(edgeMask, 0.72);
+        // Subtle iridescent hue drift along trail length
+        float flow = 0.5 + 0.5 * sin(vUv.x * 16.0 - uTime * 4.5);
+        vec3 col = mix(uAccentColor, uRimColor, vUv.x * 0.65 + flow * 0.15);
+        col += vec3(0.9, 0.95, 1.0) * pow(edgeMask, 3.0) * (1.0 - vUv.x) * 0.45;
+        float alpha = vAlpha * coreSheen * uOpacity * 0.72;
+        gl_FragColor = vec4(col, alpha);
       }
     `,
     transparent: true,
@@ -359,15 +487,16 @@ export function createVolumetricLightCone(): {
     blending: THREE.AdditiveBlending,
   });
 
-  const mesh = new THREE.Mesh(geo, material);
-  mesh.position.set(0, 1.52, 0);
+  const mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false;
+  mesh.renderOrder = 3;
 
   return {
     mesh,
+    geometry,
     material,
     dispose: () => {
-      geo.dispose();
+      geometry.dispose();
       material.dispose();
     },
   };

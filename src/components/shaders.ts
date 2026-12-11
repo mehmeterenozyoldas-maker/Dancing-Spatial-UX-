@@ -2,9 +2,10 @@ import * as THREE from 'three';
 
 /**
  * Post-processing shader combining:
- * 1. Anamorphic horizontal glare streaks on HDR peaks
+ * 1. Anamorphic horizontal glare streaks & warm highlight halation on HDR peaks
  * 2. Radial spectral chromatic dispersion
- * 3. Subtle temporal film grain & optical vignette
+ * 3. Filmic Lift/Gamma/Gain shadow-cool / highlight-accent color grading
+ * 4. Beat-reactive atmospheric scatter, film grain & optical vignette
  */
 export const SpectralOpticsShader = {
   uniforms: {
@@ -12,8 +13,9 @@ export const SpectralOpticsShader = {
     uTime: { value: 0 },
     uVignette: { value: 0.45 },
     uAberration: { value: 0.0024 },
-    uAnamorphic: { value: 0.45 },
-    uGrain: { value: 0.032 },
+    uAnamorphic: { value: 0.56 },
+    uGrain: { value: 0.028 },
+    uBeatFlash: { value: 0.0 },
     uAccentColor: { value: new THREE.Color(0xf5a623) },
   },
   vertexShader: `
@@ -30,6 +32,7 @@ export const SpectralOpticsShader = {
     uniform float uAberration;
     uniform float uAnamorphic;
     uniform float uGrain;
+    uniform float uBeatFlash;
     uniform vec3 uAccentColor;
     varying vec2 vUv;
 
@@ -53,32 +56,38 @@ export const SpectralOpticsShader = {
       float b = texture2D(tDiffuse, clamp(vUv + shift, 0.0, 1.0)).b;
       vec3 col = vec3(r, g, b);
 
-      // Horizontal Anamorphic Cinema Lens Flare on HDR bright lobes
+      // Horizontal Anamorphic Cinema Lens Flare + soft diagonal halation on HDR lobes
       if (uAnamorphic > 0.005) {
         vec3 streak = vec3(0.0);
-        for (int i = -4; i <= 4; i++) {
+        for (int i = -5; i <= 5; i++) {
           if (i == 0) continue;
           float fi = float(i);
-          float w = exp(-abs(fi) * 0.42);
-          vec2 suv = clamp(vec2(vUv.x + fi * 0.0065, vUv.y), 0.0, 1.0);
+          float w = exp(-abs(fi) * 0.38);
+          vec2 suv = clamp(vec2(vUv.x + fi * 0.0062, vUv.y), 0.0, 1.0);
           vec3 sCol = texture2D(tDiffuse, suv).rgb;
-          float sLuma = max(0.0, luma(sCol) - 0.68);
+          float sLuma = max(0.0, luma(sCol) - 0.64);
           streak += sCol * sLuma * w;
         }
-        col += streak * uAnamorphic * mix(vec3(1.0), uAccentColor, 0.45) * 0.24;
+        col += streak * uAnamorphic * mix(vec3(1.0), uAccentColor, 0.48) * 0.25;
       }
 
-      // Subtle overhead radial atmospheric scatter from projector rig
-      float scatterDist = length((vUv - vec2(0.5, 0.84)) * vec2(0.95, 1.4));
-      float scatter = exp(-scatterDist * 3.1) * 0.065;
-      col += mix(vec3(0.45, 0.58, 0.82), uAccentColor, 0.32) * scatter;
+      // Cool obsidian shadow lift + subtle warm highlight contrast
+      float lum = luma(col);
+      vec3 shadowTint = vec3(0.95, 0.99, 1.06);
+      vec3 highlightTint = mix(vec3(1.0), 0.92 + uAccentColor * 0.16, 0.45);
+      col *= mix(shadowTint, highlightTint, smoothstep(0.08, 0.78, lum));
 
-      // Film grain
+      // Overhead radial atmospheric scatter pulsing gently with beat transients
+      float scatterDist = length((vUv - vec2(0.5, 0.86)) * vec2(0.92, 1.35));
+      float scatter = exp(-scatterDist * 2.85) * (0.068 + uBeatFlash * 0.055);
+      col += mix(vec3(0.42, 0.58, 0.86), uAccentColor, 0.36) * scatter;
+
+      // Subtle cinema film grain
       float grain = (hash12(vUv * 512.0 + fract(uTime * 17.3)) - 0.5) * uGrain;
       col += grain;
 
       // Optical radial vignette
-      float vig = smoothstep(0.94, 0.22, dist * (0.92 + uVignette * 0.55));
+      float vig = smoothstep(0.96, 0.22, dist * (0.92 + uVignette * 0.55));
       col *= mix(1.0, vig, uVignette);
 
       gl_FragColor = vec4(max(col, 0.0), 1.0);
@@ -88,6 +97,7 @@ export const SpectralOpticsShader = {
 
 /**
  * Custom GLSL Polar Coordinate Interferometer + Wave-Equation Shockwave Floor Material.
+ * Engineered with balanced transparency so the real-time planar Reflector beneath shines through cleanly.
  */
 export function createInterferometerFloorMaterial() {
   return new THREE.ShaderMaterial({
@@ -97,6 +107,7 @@ export function createInterferometerFloorMaterial() {
       uShockPos: { value: new THREE.Vector3(0, 0, 0) },
       uShockRadius: { value: 0 },
       uShockActive: { value: 0 },
+      uBeatPulse: { value: 0 },
     },
     vertexShader: `
       varying vec3 vWorldPos;
@@ -112,6 +123,7 @@ export function createInterferometerFloorMaterial() {
       uniform vec3 uShockPos;
       uniform float uShockRadius;
       uniform float uShockActive;
+      uniform float uBeatPulse;
       varying vec3 vWorldPos;
 
       void main() {
@@ -120,17 +132,20 @@ export function createInterferometerFloorMaterial() {
         float theta = atan(p.y, p.x);
 
         // Radial fade-out into dark chamber floor
-        float radialMask = smoothstep(8.2, 1.8, r);
+        float radialMask = smoothstep(8.4, 2.0, r);
         if (radialMask <= 0.001) discard;
 
         // Concentric harmonic interferometer rings + fine polar ticks
-        float rings = smoothstep(0.972, 0.996, cos(r * 5.23598));
-        float fineGrid = smoothstep(0.985, 0.998, cos(p.x * 6.28318)) +
-                         smoothstep(0.985, 0.998, cos(p.y * 6.28318));
+        float rings = smoothstep(0.974, 0.996, cos(r * 5.23598));
+        float fineGrid = smoothstep(0.986, 0.998, cos(p.x * 6.28318)) +
+                         smoothstep(0.986, 0.998, cos(p.y * 6.28318));
 
         // Vernier angular radial spokes inside calibration radius
         float spokeMask = smoothstep(3.8, 1.2, r) * smoothstep(0.6, 1.4, r);
         float spokes = smoothstep(0.988, 0.999, cos(theta * 24.0 + uTime * 0.08)) * spokeMask;
+
+        // Ambient beat ripple outward from center
+        float beatRing = exp(-abs(r - (1.2 + uBeatPulse * 1.4)) * 4.5) * uBeatPulse * 0.32;
 
         // Expanding wave-equation shockwave interference ripple on stage plane
         float dShock = length(p - uShockPos.xz);
@@ -138,14 +153,14 @@ export function createInterferometerFloorMaterial() {
                            (0.5 + 0.5 * cos((dShock - uShockRadius) * 22.0)) *
                            uShockActive;
 
-        vec3 baseSlate = vec3(0.05, 0.06, 0.08);
-        vec3 lineCol = mix(vec3(0.16, 0.20, 0.27), uAccentColor, 0.35);
+        vec3 baseSlate = vec3(0.03, 0.04, 0.06);
+        vec3 lineCol = mix(vec3(0.18, 0.24, 0.34), uAccentColor, 0.42);
 
-        vec3 col = baseSlate * 0.25;
-        col += lineCol * (rings * 0.55 + fineGrid * 0.14 + spokes * 0.45);
-        col += uAccentColor * wavePacket * 0.95;
+        vec3 col = baseSlate * 0.22;
+        col += lineCol * (rings * 0.56 + fineGrid * 0.14 + spokes * 0.48);
+        col += uAccentColor * (wavePacket * 0.95 + beatRing);
 
-        float alpha = radialMask * clamp(0.18 + rings * 0.45 + fineGrid * 0.12 + spokes * 0.35 + wavePacket * 0.8, 0.0, 0.9);
+        float alpha = radialMask * clamp(0.06 + rings * 0.46 + fineGrid * 0.11 + spokes * 0.36 + wavePacket * 0.8 + beatRing, 0.0, 0.88);
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -154,6 +169,47 @@ export function createInterferometerFloorMaterial() {
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
+  });
+}
+
+/**
+ * Specular dark obsidian glass floor disc providing subtle floor sheen & bounce pool
+ * when hardware planar Reflector is bypassed in software WebGL environments.
+ */
+export function createObsidianFloorMirrorMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uAccentColor: { value: new THREE.Color(0xf5a623) },
+      uReflectivity: { value: 0.48 },
+      uBeatPulse: { value: 0.0 },
+    },
+    vertexShader: `
+      varying vec3 vWorldPos;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uAccentColor;
+      uniform float uReflectivity;
+      uniform float uBeatPulse;
+      varying vec3 vWorldPos;
+
+      void main() {
+        float r = length(vWorldPos.xz);
+        float pool = exp(-r * r * 0.22);
+        float rimSheen = exp(-abs(r - 2.35) * 2.2) * 0.45;
+        vec3 baseGlass = vec3(0.025, 0.03, 0.045);
+        vec3 refTint = mix(vec3(0.14, 0.20, 0.32), uAccentColor, 0.52);
+        vec3 col = baseGlass * 0.5 + refTint * (pool * (0.28 + uBeatPulse * 0.16) + rimSheen) * uReflectivity;
+        float alpha = smoothstep(7.8, 1.2, r) * clamp(0.45 + pool * 0.4, 0.0, 0.85);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
   });
 }
 

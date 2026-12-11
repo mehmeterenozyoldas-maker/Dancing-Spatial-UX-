@@ -1,8 +1,11 @@
 import { create } from 'zustand';
 import type { DanceStyle, RigType } from '../sim/rigs';
 import type { ColorGradePreset, MotionPreset } from '../sim/motionDesign';
+import type { DirectorShotId } from '../sim/director';
+import type { AudioSourceMode } from '../audio/audioEngine';
 
 export type CameraMode = 'auto' | 'manual';
+export type ToneCurveMode = 'aces' | 'agx';
 
 export interface FloatingPortalConfig {
   id: string;
@@ -26,7 +29,9 @@ export interface SimState {
   bendingStiffness: number;
   curlFrequency: number;
 
-  // Post-Processing & Spectral VFX
+  // Post-Processing, Filmic Grading & Spectral VFX
+  toneCurve: ToneCurveMode;
+  autoFocusLock: boolean;
   exposure: number;
   bloomThreshold: number;
   bloomStrength: number;
@@ -48,7 +53,7 @@ export interface SimState {
   colorGrade: ColorGradePreset;
   sharedEpochMs: number;
 
-  // Instancing & Stage Display
+  // Instancing, Stage Reflections, Volumetric God-Rays & Silk Ribbons
   stringCount: number;
   stringThickness: number;
   showSkeleton: boolean;
@@ -59,10 +64,28 @@ export interface SimState {
   showParticles: boolean;
   showFieldLines: boolean;
   showInterferometer: boolean;
+  showReflector: boolean;
+  floorReflectivity: number;
+  showShadows: boolean;
+  showGodRays: boolean;
+  godRayIntensity: number;
+  showRibbons: boolean;
+  ribbonLength: number;
+  ribbonOpacity: number;
 
-  // Camera
+  // Director Camera Sequencer
   cameraMode: CameraMode;
   cameraZoom: number;
+  directorEnabled: boolean;
+  directorBarsPerCut: number;
+  directorLockedShot: DirectorShotId | null;
+  cinemaMatte: boolean;
+
+  // Studio Web Audio & FFT Reactivity
+  audioMode: AudioSourceMode;
+  audioMuted: boolean;
+  audioGain: number;
+  audioTrackName: string | null;
 
   // Entanglement & Multi-Portal
   isEntangled: boolean;
@@ -95,6 +118,8 @@ export interface SimState {
   setBendingStiffness: (v: number) => void;
   setCurlFrequency: (v: number) => void;
 
+  setToneCurve: (mode: ToneCurveMode) => void;
+  setAutoFocusLock: (v: boolean) => void;
   setExposure: (v: number) => void;
   setBloomThreshold: (v: number) => void;
   setBloomStrength: (v: number) => void;
@@ -125,9 +150,26 @@ export interface SimState {
   setShowParticles: (v: boolean) => void;
   setShowFieldLines: (v: boolean) => void;
   setShowInterferometer: (v: boolean) => void;
+  setShowReflector: (v: boolean) => void;
+  setFloorReflectivity: (v: number) => void;
+  setShowShadows: (v: boolean) => void;
+  setShowGodRays: (v: boolean) => void;
+  setGodRayIntensity: (v: number) => void;
+  setShowRibbons: (v: boolean) => void;
+  setRibbonLength: (v: number) => void;
+  setRibbonOpacity: (v: number) => void;
 
   setCameraMode: (mode: CameraMode) => void;
   setCameraZoom: (zoom: number) => void;
+  setDirectorEnabled: (v: boolean) => void;
+  setDirectorBarsPerCut: (bars: number) => void;
+  setDirectorLockedShot: (shot: DirectorShotId | null) => void;
+  setCinemaMatte: (v: boolean) => void;
+
+  setAudioMode: (mode: AudioSourceMode) => void;
+  setAudioMuted: (muted: boolean) => void;
+  setAudioGain: (gain: number) => void;
+  setAudioTrackName: (name: string | null) => void;
 
   setIsEntangled: (v: boolean) => void;
   toggleEntangled: () => void;
@@ -160,18 +202,20 @@ export const useSimStore = create<SimState>((set) => ({
   bendingStiffness: 0.38,
   curlFrequency: 1.65,
 
-  // Calibrated HDR + Spectral Optics defaults
-  exposure: 0.92,
-  bloomThreshold: 0.78,
+  // Post-Processing, Filmic Grading & Spectral Optics defaults
+  toneCurve: 'agx',
+  autoFocusLock: true,
+  exposure: 0.94,
+  bloomThreshold: 0.76,
   bloomStrength: 0.68,
   focusDistance: 6.2,
-  aperture: 0.00004,
+  aperture: 0.000045,
   vignetteStrength: 0.44,
   chromaticAberration: 0.0024,
-  anamorphicStrength: 0.52,
-  filmGrain: 0.03,
-  pulseIntensity: 0.78,
-  iridescence: 0.62,
+  anamorphicStrength: 0.56,
+  filmGrain: 0.028,
+  pulseIntensity: 0.82,
+  iridescence: 0.66,
 
   rigType: 'humanoid',
   danceStyle: 'groove',
@@ -191,9 +235,26 @@ export const useSimStore = create<SimState>((set) => ({
   showParticles: true,
   showFieldLines: true,
   showInterferometer: true,
+  showReflector: true,
+  floorReflectivity: 0.48,
+  showShadows: true,
+  showGodRays: true,
+  godRayIntensity: 0.72,
+  showRibbons: true,
+  ribbonLength: 32,
+  ribbonOpacity: 0.86,
 
   cameraMode: 'auto',
   cameraZoom: 6.0,
+  directorEnabled: true,
+  directorBarsPerCut: 4,
+  directorLockedShot: null,
+  cinemaMatte: false,
+
+  audioMode: 'off',
+  audioMuted: false,
+  audioGain: 0.72,
+  audioTrackName: null,
 
   isEntangled: true,
   floatingPortals: [],
@@ -223,6 +284,8 @@ export const useSimStore = create<SimState>((set) => ({
   setBendingStiffness: (bendingStiffness) => set({ bendingStiffness }),
   setCurlFrequency: (curlFrequency) => set({ curlFrequency }),
 
+  setToneCurve: (toneCurve) => set({ toneCurve }),
+  setAutoFocusLock: (autoFocusLock) => set({ autoFocusLock }),
   setExposure: (exposure) => set({ exposure }),
   setBloomThreshold: (bloomThreshold) => set({ bloomThreshold }),
   setBloomStrength: (bloomStrength) => set({ bloomStrength }),
@@ -253,10 +316,27 @@ export const useSimStore = create<SimState>((set) => ({
   setShowParticles: (showParticles) => set({ showParticles }),
   setShowFieldLines: (showFieldLines) => set({ showFieldLines }),
   setShowInterferometer: (showInterferometer) => set({ showInterferometer }),
+  setShowReflector: (showReflector) => set({ showReflector }),
+  setFloorReflectivity: (floorReflectivity) => set({ floorReflectivity }),
+  setShowShadows: (showShadows) => set({ showShadows }),
+  setShowGodRays: (showGodRays) => set({ showGodRays }),
+  setGodRayIntensity: (godRayIntensity) => set({ godRayIntensity }),
+  setShowRibbons: (showRibbons) => set({ showRibbons }),
+  setRibbonLength: (ribbonLength) => set({ ribbonLength }),
+  setRibbonOpacity: (ribbonOpacity) => set({ ribbonOpacity }),
 
   setCameraMode: (cameraMode) => set({ cameraMode }),
   setCameraZoom: (cameraZoom) =>
     set({ cameraZoom: Math.min(20.0, Math.max(2.0, cameraZoom)) }),
+  setDirectorEnabled: (directorEnabled) => set({ directorEnabled }),
+  setDirectorBarsPerCut: (directorBarsPerCut) => set({ directorBarsPerCut }),
+  setDirectorLockedShot: (directorLockedShot) => set({ directorLockedShot }),
+  setCinemaMatte: (cinemaMatte) => set({ cinemaMatte }),
+
+  setAudioMode: (audioMode) => set({ audioMode }),
+  setAudioMuted: (audioMuted) => set({ audioMuted }),
+  setAudioGain: (audioGain) => set({ audioGain }),
+  setAudioTrackName: (audioTrackName) => set({ audioTrackName }),
 
   setIsEntangled: (isEntangled) => set({ isEntangled }),
   toggleEntangled: () => set((s) => ({ isEntangled: !s.isEntangled })),

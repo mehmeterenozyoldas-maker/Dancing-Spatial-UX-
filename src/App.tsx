@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useEntanglement } from './hooks/useEntanglement';
 import { useSimStore } from './store/useSimStore';
 import { TopBar } from './components/TopBar';
@@ -6,8 +6,11 @@ import { SidebarLeft } from './components/SidebarLeft';
 import { SidebarRight } from './components/SidebarRight';
 import { StringCharacter } from './components/StringCharacter';
 import { FloatingPortal } from './components/FloatingPortal';
+import { DirectorTimeline } from './components/DirectorTimeline';
 import { NodeEditor } from './components/NodeEditor';
 import { MetapromptModal } from './components/MetapromptModal';
+import { DIRECTOR_SHOT_SEQUENCE } from './sim/director';
+import { studioAudioEngine } from './audio/audioEngine';
 
 export default function App() {
   const { isMinimal, azimuthParam } = useMemo(() => {
@@ -32,7 +35,66 @@ export default function App() {
 
   const floatingPortals = useSimStore((s) => s.floatingPortals);
   const addFloatingPortal = useSimStore((s) => s.addFloatingPortal);
+  const isPlaying = useSimStore((s) => s.isPlaying);
+  const danceBpm = useSimStore((s) => s.danceBpm);
+  const audioGain = useSimStore((s) => s.audioGain);
   const [popupNotice, setPopupNotice] = useState(false);
+
+  useEffect(() => {
+    if (isMinimal) return;
+    studioAudioEngine.setPlaying(isPlaying);
+  }, [isMinimal, isPlaying]);
+
+  useEffect(() => {
+    if (isMinimal) return;
+    studioAudioEngine.setBpm(danceBpm);
+  }, [isMinimal, danceBpm]);
+
+  useEffect(() => {
+    if (isMinimal) return;
+    studioAudioEngine.setGain(audioGain);
+  }, [isMinimal, audioGain]);
+
+  useEffect(() => {
+    if (isMinimal) return;
+    return () => {
+      studioAudioEngine.dispose();
+    };
+  }, [isMinimal]);
+
+  // Studio keyboard shortcuts (Space = Play/Pause, 1-6 = Director Shots, 0 = Auto Cuts, M = Matte)
+  useEffect(() => {
+    if (isMinimal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const st = useSimStore.getState();
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        st.togglePlaying();
+      } else if (e.key === 'm' || e.key === 'M') {
+        st.setCinemaMatte(!st.cinemaMatte);
+      } else if (e.key === '0') {
+        st.setDirectorLockedShot(null);
+      } else if (e.key >= '1' && e.key <= '6') {
+        const shot = DIRECTOR_SHOT_SEQUENCE[Number(e.key) - 1];
+        if (shot) {
+          st.setCameraMode('auto');
+          st.setDirectorEnabled(true);
+          st.setDirectorLockedShot(
+            st.directorLockedShot === shot.id ? null : shot.id
+          );
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isMinimal]);
 
   const handleOpenNewViewport = () => {
     const popupW = 560;
@@ -142,6 +204,9 @@ export default function App() {
           broadcastShockwave={broadcastShockwave}
         />
       ))}
+
+      {/* Dockable Director Camera & Audio Timeline Rail */}
+      <DirectorTimeline />
 
       {/* Bottom Dock: Collapsible Node Editor */}
       <NodeEditor windowCount={windows.length} />

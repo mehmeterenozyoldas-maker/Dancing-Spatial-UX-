@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useSimStore } from '../store/useSimStore';
+import { useSimStore, type ToneCurveMode } from '../store/useSimStore';
 import type { DanceStyle, RigType } from '../sim/rigs';
 import type { ColorGradePreset, MotionPreset } from '../sim/motionDesign';
+import type { DirectorShotId } from '../sim/director';
 
 export interface WindowPortalState {
   id: string;
@@ -33,8 +34,14 @@ export interface SyncedSimPayload {
   danceBpm: number;
   motionPreset: MotionPreset;
   colorGrade: ColorGradePreset;
+  toneCurve: ToneCurveMode;
+  autoFocusLock: boolean;
   cameraMode: 'auto' | 'manual';
   cameraZoom: number;
+  directorEnabled: boolean;
+  directorBarsPerCut: number;
+  directorLockedShot: DirectorShotId | null;
+  cinemaMatte: boolean;
   gravity: number;
   drag: number;
   turbulence: number;
@@ -45,6 +52,14 @@ export interface SyncedSimPayload {
   showExoskeleton: boolean;
   showGyroscope: boolean;
   showInterferometer: boolean;
+  showReflector: boolean;
+  floorReflectivity: number;
+  showShadows: boolean;
+  showGodRays: boolean;
+  godRayIntensity: number;
+  showRibbons: boolean;
+  ribbonLength: number;
+  ribbonOpacity: number;
   showFieldLines: boolean;
   showParticles: boolean;
   showSkeleton: boolean;
@@ -83,8 +98,14 @@ function pickSyncedSimFields(senderId: string): SyncedSimPayload {
     danceBpm: s.danceBpm,
     motionPreset: s.motionPreset,
     colorGrade: s.colorGrade,
+    toneCurve: s.toneCurve,
+    autoFocusLock: s.autoFocusLock,
     cameraMode: s.cameraMode,
     cameraZoom: s.cameraZoom,
+    directorEnabled: s.directorEnabled,
+    directorBarsPerCut: s.directorBarsPerCut,
+    directorLockedShot: s.directorLockedShot,
+    cinemaMatte: s.cinemaMatte,
     gravity: s.gravity,
     drag: s.drag,
     turbulence: s.turbulence,
@@ -95,6 +116,14 @@ function pickSyncedSimFields(senderId: string): SyncedSimPayload {
     showExoskeleton: s.showExoskeleton,
     showGyroscope: s.showGyroscope,
     showInterferometer: s.showInterferometer,
+    showReflector: s.showReflector,
+    floorReflectivity: s.floorReflectivity,
+    showShadows: s.showShadows,
+    showGodRays: s.showGodRays,
+    godRayIntensity: s.godRayIntensity,
+    showRibbons: s.showRibbons,
+    ribbonLength: s.ribbonLength,
+    ribbonOpacity: s.ribbonOpacity,
     showFieldLines: s.showFieldLines,
     showParticles: s.showParticles,
     showSkeleton: s.showSkeleton,
@@ -273,8 +302,14 @@ export function useEntanglement(isMinimal = false) {
           danceBpm: payload.danceBpm,
           motionPreset: payload.motionPreset,
           colorGrade: payload.colorGrade,
+          toneCurve: payload.toneCurve,
+          autoFocusLock: payload.autoFocusLock,
           cameraMode: payload.cameraMode,
           cameraZoom: payload.cameraZoom,
+          directorEnabled: payload.directorEnabled,
+          directorBarsPerCut: payload.directorBarsPerCut,
+          directorLockedShot: payload.directorLockedShot,
+          cinemaMatte: payload.cinemaMatte,
           gravity: payload.gravity,
           drag: payload.drag,
           turbulence: payload.turbulence,
@@ -285,6 +320,14 @@ export function useEntanglement(isMinimal = false) {
           showExoskeleton: payload.showExoskeleton,
           showGyroscope: payload.showGyroscope,
           showInterferometer: payload.showInterferometer,
+          showReflector: payload.showReflector,
+          floorReflectivity: payload.floorReflectivity,
+          showShadows: payload.showShadows,
+          showGodRays: payload.showGodRays,
+          godRayIntensity: payload.godRayIntensity,
+          showRibbons: payload.showRibbons,
+          ribbonLength: payload.ribbonLength,
+          ribbonOpacity: payload.ribbonOpacity,
           showFieldLines: payload.showFieldLines,
           showParticles: payload.showParticles,
           showSkeleton: payload.showSkeleton,

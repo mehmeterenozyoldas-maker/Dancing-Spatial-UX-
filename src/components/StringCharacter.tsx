@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { Reflector } from 'three/addons/objects/Reflector.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -33,6 +34,21 @@ import {
   type ShockwaveState,
 } from '../sim/motionDesign';
 import {
+  createDirectorCameraState,
+  extractRigCoreCenter,
+  stepDirectorCamera,
+} from '../sim/director';
+import {
+  SILK_MAX_HISTORY,
+  SILK_RIBBON_COUNT,
+  createSilkRibbonBuffers,
+  extractRibbonAnchors,
+  resetSilkRibbonBuffers,
+  stepSilkRibbons,
+  type RibbonAnchorPoint,
+} from '../sim/ribbons';
+import { studioAudioEngine } from '../audio/audioEngine';
+import {
   createVerletBuffers,
   resetVerletBuffers,
   stepVerletSimulation,
@@ -41,6 +57,7 @@ import {
 import {
   SpectralOpticsShader,
   createInterferometerFloorMaterial,
+  createObsidianFloorMirrorMaterial,
   createSpatialStageGroup,
   injectKajiyaKayFiberShader,
 } from './shaders';
@@ -49,7 +66,8 @@ import {
   createExoskeletonRig,
   createGyroscopeCage,
   createPlasmaShockwaveSphere,
-  createVolumetricLightCone,
+  createSilkRibbonMesh,
+  createVolumetricProjectorArray,
   updateCurlShardField,
   updateExoskeletonRig,
   updateGyroscopeCage,
@@ -135,6 +153,10 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
   const isEntangled = useSimStore((s) => s.isEntangled);
   const isPlaying = useSimStore((s) => s.isPlaying);
   const stringCount = useSimStore((s) => s.stringCount);
+  const toneCurve = useSimStore((s) => s.toneCurve);
+  const directorEnabled = useSimStore((s) => s.directorEnabled);
+  const cinemaMatte = useSimStore((s) => s.cinemaMatte);
+  const audioMode = useSimStore((s) => s.audioMode);
 
   const geometryNote = useSimStore((s) => s.geometryNote);
   const geometryNotePos = useSimStore((s) => s.geometryNotePos);
@@ -146,6 +168,7 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
   const setIsGeometryNoteCollapsed = useSimStore((s) => s.setIsGeometryNoteCollapsed);
 
   const [dismissedPrompt, setDismissedPrompt] = useState(false);
+  const [dropError, setDropError] = useState<string | null>(null);
 
   const windowsMapRefProxy = useRef(windowsMapRef);
   windowsMapRefProxy.current = windowsMapRef;
@@ -184,8 +207,13 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
       preserveDrawingBuffer: isSoftwareGl,
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMapping =
+      useSimStore.getState().toneCurve === 'agx'
+        ? THREE.AgXToneMapping
+        : THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = useSimStore.getState().exposure;
+    renderer.shadowMap.enabled = !isSoftwareGl && useSimStore.getState().showShadows;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setPixelRatio(
       isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2)
     );
@@ -203,15 +231,28 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
     roomEnv.dispose();
     pmremGenerator.dispose();
 
-    // High-Contrast 3-Point Dark Studio Lighting
+    // High-Contrast 3-Point Dark Studio Lighting with Tight Shadow Frustum
     const hemiLight = new THREE.HemisphereLight(0x5b6e8c, 0x050608, 0.44);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffdfb8, 1.38);
+    const keyLight = new THREE.DirectionalLight(0xffdfb8, 1.42);
     keyLight.position.set(4.5, 6.2, 4.8);
+    if (!isSoftwareGl) {
+      keyLight.castShadow = true;
+      keyLight.shadow.mapSize.set(1024, 1024);
+      keyLight.shadow.camera.near = 1.0;
+      keyLight.shadow.camera.far = 22.0;
+      keyLight.shadow.camera.left = -4.2;
+      keyLight.shadow.camera.right = 4.2;
+      keyLight.shadow.camera.top = 4.2;
+      keyLight.shadow.camera.bottom = -4.2;
+      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.normalBias = 0.02;
+      keyLight.shadow.radius = 3.0;
+    }
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x6395ff, 1.24);
+    const rimLight = new THREE.DirectionalLight(0x6395ff, 1.28);
     rimLight.position.set(-5.2, 2.6, -4.5);
     scene.add(rimLight);
 
@@ -219,6 +260,40 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
     const bounceLight = new THREE.PointLight(0xf5a623, 2.2, 8.5, 1.6);
     bounceLight.position.set(0, -1.35, 0);
     scene.add(bounceLight);
+
+    // Real-Time Planar Mirror Floor beneath semi-transparent Interferometer stage (GPU path)
+    let reflector: Reflector | null = null;
+    let reflectorGeo: THREE.CircleGeometry | null = null;
+    let fallbackMirrorMat: THREE.ShaderMaterial | null = null;
+    let fallbackMirrorMesh: THREE.Mesh | null = null;
+    if (!isSoftwareGl) {
+      reflectorGeo = new THREE.CircleGeometry(7.8, 64);
+      reflector = new Reflector(reflectorGeo, {
+        clipBias: 0.003,
+        textureWidth: Math.max(256, Math.round(width * 0.5)),
+        textureHeight: Math.max(256, Math.round(height * 0.5)),
+        color: 0x2a313e,
+      });
+      reflector.rotation.x = -Math.PI / 2;
+      reflector.position.y = -1.694;
+      scene.add(reflector);
+    } else {
+      reflectorGeo = new THREE.CircleGeometry(7.8, 48);
+      fallbackMirrorMat = createObsidianFloorMirrorMaterial();
+      fallbackMirrorMesh = new THREE.Mesh(reflectorGeo, fallbackMirrorMat);
+      fallbackMirrorMesh.rotation.x = -Math.PI / 2;
+      fallbackMirrorMesh.position.y = -1.694;
+      scene.add(fallbackMirrorMesh);
+    }
+
+    // Calibrated Soft Shadow Catcher Plane above Mirror Floor
+    const shadowCatcherGeo = new THREE.CircleGeometry(5.8, 48);
+    shadowCatcherGeo.rotateX(-Math.PI / 2);
+    const shadowCatcherMat = new THREE.ShadowMaterial({ opacity: 0.44 });
+    const shadowCatcher = new THREE.Mesh(shadowCatcherGeo, shadowCatcherMat);
+    shadowCatcher.position.y = -1.672;
+    shadowCatcher.receiveShadow = true;
+    scene.add(shadowCatcher);
 
     // Polar Coordinate Interferometer + Wave-Equation Floor Plane
     const floorGeo = new THREE.PlaneGeometry(18, 18, 1, 1);
@@ -232,9 +307,9 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
     const stageRig = createSpatialStageGroup();
     scene.add(stageRig.group);
 
-    // Volumetric Overhead Projector Light Cone
-    const lightCone = createVolumetricLightCone();
-    scene.add(lightCone.mesh);
+    // Volumetric Multi-Shaft Projector Light Cone Array
+    const projectorArray = createVolumetricProjectorArray();
+    scene.add(projectorArray.group);
 
     // 3-Axis Containment Gyroscope / Astrolabe Cage
     const gyroscope = createGyroscopeCage();
@@ -244,7 +319,7 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
     const exoskeleton = createExoskeletonRig(24);
     scene.add(exoskeleton.group);
 
-    // GPU-Instanced 3D Curl-Noise Flow Shards (replaces 1px debug LineSegments)
+    // GPU-Instanced 3D Curl-Noise Flow Shards
     const curlShards = createCurlShardField(144);
     scene.add(curlShards.mesh);
 
@@ -320,8 +395,22 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
       MAX_INSTANCES
     );
     instancedMesh.frustumCulled = false;
+    instancedMesh.castShadow = !isSoftwareGl;
     instancedMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     scene.add(instancedMesh);
+
+    // Silk Motion Ribbons anchored to dancer extremities
+    const ribbonBuf = createSilkRibbonBuffers(SILK_RIBBON_COUNT, SILK_MAX_HISTORY);
+    const ribbonAnchors: RibbonAnchorPoint[] = Array.from(
+      { length: SILK_RIBBON_COUNT },
+      () => ({ x: 0, y: 0, z: 0, width: 0.05 })
+    );
+    const silkMeshObj = createSilkRibbonMesh(
+      SILK_RIBBON_COUNT * SILK_MAX_HISTORY * 2,
+      ribbonBuf.indices,
+      ribbonBuf.uvs
+    );
+    scene.add(silkMeshObj.mesh);
 
     // Ambient Kinetic Particle Field (550 motes with custom circular glow shader)
     const particlePositions = new Float32Array(PARTICLE_COUNT * 3);
@@ -442,6 +531,8 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
     const noise3D = createNoise3D(() => 0.314159);
     const initState = useSimStore.getState();
     const choreoState = createCameraChoreoState(initState.cameraZoom);
+    const directorState = createDirectorCameraState(initState.cameraZoom);
+    const rigCorePos = { x: 0, y: 0, z: 0 };
     let simTime = Math.max(
       0,
       ((Date.now() - initState.sharedEpochMs) / 1000) * initState.simSpeed
@@ -533,6 +624,11 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
       }
       if (bloomPass) {
         bloomPass.resolution.set(w, h);
+      }
+      if (reflector) {
+        reflector
+          .getRenderTarget()
+          .setSize(Math.max(256, Math.round(w * 0.5)), Math.max(256, Math.round(h * 0.5)));
       }
       if (hasRenderedOnce && !disposed) {
         if (composer) {
@@ -647,10 +743,12 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
 
       const st = useSimStore.getState();
 
+      let rigResetHappened = false;
       if (st.rigType !== lastRigType || st.resetNonce !== lastResetNonce) {
         const isManualReset = st.resetNonce !== lastResetNonce;
         lastRigType = st.rigType;
         lastResetNonce = st.resetNonce;
+        rigResetHappened = true;
         if (isManualReset && !isMinimalRef.current) {
           simTime = 0;
           st.setSharedEpochMs(Date.now());
@@ -663,6 +761,7 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
           st.danceBpm
         );
         resetVerletBuffers(verletBuf, segmentPool, resetCount);
+        resetSilkRibbonBuffers(ribbonBuf);
       }
 
       if (st.remoteShockwave && st.remoteShockwave.nonce !== lastShockNonce) {
@@ -674,10 +773,44 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
         shockwave.radius = 0.15;
       }
 
-      const beatPulse = computeBeatPulse(simTime, st.danceBpm);
+      // Advance shared simulation clock & audio reactivity telemetry BEFORE camera & rig evaluation
+      if (st.isPlaying) {
+        const targetClock =
+          Math.max(0, (Date.now() - st.sharedEpochMs) / 1000) * st.simSpeed;
+        if (Math.abs(simTime - targetClock) > 0.14) {
+          simTime = targetClock;
+        } else {
+          simTime += rawDt * st.simSpeed;
+        }
+      }
+      stepShockwave(shockwave, rawDt);
 
-      // Sync exposure & PhD color palette uniforms
+      const audioTel = studioAudioEngine.stepTelemetry(rawDt, simTime);
+      const bpmBeatPulse = computeBeatPulse(simTime, st.danceBpm);
+      const activeAudioPulse = audioTel.isActive
+        ? Math.max(bpmBeatPulse * 0.55, audioTel.beatPulse)
+        : bpmBeatPulse;
+      const audioEnergy = audioTel.isActive ? audioTel.energy : 0;
+
+      const segCount = computeRigSegments(
+        st.rigType,
+        simTime,
+        segmentPool,
+        st.danceStyle,
+        st.danceBpm
+      );
+      extractRigCoreCenter(segmentPool, segCount, rigCorePos);
+
+      // Sync filmic tone mapping (ACES / AgX), shadows & PhD color palette uniforms
+      const desiredTone =
+        st.toneCurve === 'agx' ? THREE.AgXToneMapping : THREE.ACESFilmicToneMapping;
+      if (renderer.toneMapping !== desiredTone) {
+        renderer.toneMapping = desiredTone;
+      }
       renderer.toneMappingExposure = st.exposure;
+      renderer.shadowMap.enabled = !isSoftwareGl && st.showShadows;
+      shadowCatcher.visible = !isSoftwareGl && st.showInterferometer && st.showShadows;
+
       const palette = COLOR_PALETTES[st.colorGrade];
       _baseColor.setHex(palette.baseHex);
       _midColor.setHex(palette.midHex);
@@ -686,7 +819,8 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
       _specColor.setHex(palette.specHex);
 
       fiberUniforms.uTime.value = simTime;
-      fiberUniforms.uPulse.value = st.pulseIntensity * (0.78 + 0.45 * beatPulse);
+      fiberUniforms.uPulse.value =
+        st.pulseIntensity * (0.78 + 0.45 * activeAudioPulse + audioEnergy * 0.35);
       fiberUniforms.uIridescence.value = st.iridescence;
       fiberUniforms.uRimColor.value.copy(_rimColor);
       fiberUniforms.uSpecColor.value.copy(_specColor);
@@ -694,19 +828,60 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
 
       particleMat.uniforms.uColor.value.copy(_accentColor);
       particleMat.uniforms.uTime.value = simTime;
-      lightCone.material.uniforms.uTime.value = simTime;
-      lightCone.material.uniforms.uAccentColor.value.copy(_accentColor);
+
+      projectorArray.group.visible = st.showInterferometer && st.showGodRays;
+      if (projectorArray.group.visible) {
+        const rayPulse =
+          st.godRayIntensity *
+          (0.32 + activeAudioPulse * 0.24 + audioEnergy * 0.28 + (shockwave.active ? 0.16 : 0));
+        projectorArray.material.uniforms.uTime.value = simTime;
+        projectorArray.material.uniforms.uIntensity.value = rayPulse;
+        projectorArray.material.uniforms.uAccentColor.value.copy(_accentColor);
+        projectorArray.material.uniforms.uRimColor.value.copy(_rimColor);
+        projectorArray.rimMaterial.uniforms.uTime.value = simTime * 1.15;
+        projectorArray.rimMaterial.uniforms.uIntensity.value = rayPulse * 0.84;
+        projectorArray.rimMaterial.uniforms.uAccentColor.value.copy(_accentColor);
+        projectorArray.rimMaterial.uniforms.uRimColor.value.copy(_specColor);
+        for (let i = 0; i < projectorArray.sideShafts.length; i++) {
+          const sMesh = projectorArray.sideShafts[i];
+          const a = i * 2.094 + simTime * 0.14;
+          sMesh.position.set(Math.cos(a) * 1.42, 1.48, Math.sin(a) * 1.42);
+          sMesh.rotation.z = Math.cos(a) * 0.36;
+          sMesh.rotation.x = -Math.sin(a) * 0.36;
+        }
+      }
+
       plasmaSphere.material.uniforms.uTime.value = simTime;
       plasmaSphere.material.uniforms.uAccentColor.value.copy(_accentColor);
 
       bounceLight.color.copy(_accentColor);
       bounceLight.intensity =
         1.75 +
-        st.pulseIntensity * (0.45 + 0.75 * beatPulse) +
+        st.pulseIntensity * (0.45 + 0.85 * activeAudioPulse + audioEnergy * 0.65) +
         (shockwave.active ? 2.4 : 0.0);
+
+      if (reflector) {
+        reflector.visible = st.showInterferometer && st.showReflector;
+        const refMix = Math.max(0.03, Math.min(0.68, st.floorReflectivity * 0.55));
+        const rMat = reflector.material as THREE.ShaderMaterial;
+        if (rMat.uniforms?.color?.value) {
+          (rMat.uniforms.color.value as THREE.Color).setRGB(
+            refMix * 0.86,
+            refMix * 0.92,
+            refMix * 1.06
+          );
+        }
+      }
+      if (fallbackMirrorMesh && fallbackMirrorMat) {
+        fallbackMirrorMesh.visible = st.showInterferometer && st.showReflector;
+        fallbackMirrorMat.uniforms.uAccentColor.value.copy(_accentColor);
+        fallbackMirrorMat.uniforms.uReflectivity.value = st.floorReflectivity;
+        fallbackMirrorMat.uniforms.uBeatPulse.value = activeAudioPulse;
+      }
 
       interferometerMat.uniforms.uTime.value = simTime;
       interferometerMat.uniforms.uAccentColor.value.copy(_accentColor);
+      interferometerMat.uniforms.uBeatPulse.value = activeAudioPulse;
       interferometerMat.uniforms.uShockPos.value.set(
         shockwave.x,
         shockwave.y,
@@ -778,12 +953,47 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
         };
       }
 
-      // 1. Update Camera Choreography OR OrbitControls
+      // 1. Update Multi-Shot Director Camera OR Choreo OR OrbitControls
       if (st.cameraMode === 'manual') {
         controls.enabled = true;
         controls.update();
         if (Math.abs(camera.fov - 45) > 0.05) {
           camera.fov = 45;
+        }
+      } else if (st.directorEnabled) {
+        controls.enabled = false;
+        stepDirectorCamera(directorState, {
+          time: simTime,
+          dt: rawDt,
+          simSpeed: st.simSpeed,
+          isPlaying: st.isPlaying,
+          bpm: st.danceBpm,
+          barsPerCut: st.directorBarsPerCut,
+          lockedShotId: st.directorLockedShot,
+          baseRadius: st.cameraZoom,
+          motionPreset: st.motionPreset,
+          mouseNDCX: localMouseNDCX,
+          mouseNDCY: localMouseNDCY,
+          beatPulse: activeAudioPulse,
+          audioEnergy,
+          coreX: rigCorePos.x,
+          coreY: rigCorePos.y,
+          coreZ: rigCorePos.z,
+        });
+        const az = proj.azimuthOffset + azimuthOffsetRef.current;
+        if (Math.abs(az) > 0.001) {
+          const cosA = Math.cos(az);
+          const sinA = Math.sin(az);
+          const rx = directorState.camX * cosA - directorState.camZ * sinA;
+          const rz = directorState.camX * sinA + directorState.camZ * cosA;
+          camera.position.set(rx, directorState.camY, rz);
+        } else {
+          camera.position.set(directorState.camX, directorState.camY, directorState.camZ);
+        }
+        camera.lookAt(directorState.targetX, directorState.targetY, directorState.targetZ);
+        camera.rotateZ(directorState.roll);
+        if (Math.abs(camera.fov - directorState.fov) > 0.05) {
+          camera.fov = directorState.fov;
         }
       } else {
         controls.enabled = false;
@@ -912,18 +1122,7 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
         }
       }
 
-      // 3. Advance simulation time locked smoothly to sharedEpochMs across all portals
-      if (st.isPlaying) {
-        const targetClock =
-          Math.max(0, (Date.now() - st.sharedEpochMs) / 1000) * st.simSpeed;
-        if (Math.abs(simTime - targetClock) > 0.14) {
-          simTime = targetClock;
-        } else {
-          simTime += rawDt * st.simSpeed;
-        }
-      }
-      stepShockwave(shockwave, rawDt);
-
+      // 3. Apply shockwave & stage rig transforms (clock & rig segments already stepped above)
       if (shockwave.active) {
         plasmaSphere.mesh.visible = true;
         plasmaSphere.mesh.position.set(shockwave.x, shockwave.y, shockwave.z);
@@ -936,7 +1135,6 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
 
       floorMesh.visible = st.showInterferometer;
       stageRig.group.visible = st.showInterferometer;
-      lightCone.mesh.visible = st.showInterferometer;
       if (st.showInterferometer) {
         stageRig.outerArcLeft.rotation.y = simTime * 0.22;
         stageRig.outerArcRight.rotation.y = Math.PI + simTime * 0.22;
@@ -945,7 +1143,12 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
 
       gyroscope.group.visible = st.showGyroscope;
       if (st.showGyroscope) {
-        updateGyroscopeCage(gyroscope, simTime, _accentColor, st.pulseIntensity);
+        updateGyroscopeCage(
+          gyroscope,
+          simTime,
+          _accentColor,
+          st.pulseIntensity * (1 + activeAudioPulse * 0.35)
+        );
       }
 
       // Update 3D GPU-instanced Curl Flow Shards
@@ -982,13 +1185,34 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
         pAttr.needsUpdate = true;
       }
 
-      const segCount = computeRigSegments(
-        st.rigType,
-        simTime,
-        segmentPool,
-        st.danceStyle,
-        st.danceBpm
-      );
+      // Update Silk Motion Ribbons anchored to dancer extremities
+      if (rigResetHappened) {
+        resetSilkRibbonBuffers(ribbonBuf);
+      }
+      silkMeshObj.mesh.visible = st.showRibbons;
+      if (st.showRibbons) {
+        extractRibbonAnchors(st.rigType, segmentPool, segCount, ribbonAnchors);
+        stepSilkRibbons(
+          ribbonBuf,
+          ribbonAnchors,
+          st.ribbonLength,
+          camera.position.x,
+          camera.position.y,
+          camera.position.z,
+          activeAudioPulse * 0.55 + audioEnergy * 0.45,
+          st.isPlaying
+        );
+        const rPos = silkMeshObj.geometry.attributes.position as THREE.BufferAttribute;
+        const rAlpha = silkMeshObj.geometry.attributes.aAlpha as THREE.BufferAttribute;
+        (rPos.array as Float32Array).set(ribbonBuf.vertices);
+        (rAlpha.array as Float32Array).set(ribbonBuf.alphas);
+        rPos.needsUpdate = true;
+        rAlpha.needsUpdate = true;
+        silkMeshObj.material.uniforms.uTime.value = simTime;
+        silkMeshObj.material.uniforms.uOpacity.value = st.ribbonOpacity;
+        silkMeshObj.material.uniforms.uAccentColor.value.copy(_accentColor);
+        silkMeshObj.material.uniforms.uRimColor.value.copy(_specColor);
+      }
 
       exoskeleton.group.visible = st.showExoskeleton;
       if (st.showExoskeleton) {
@@ -997,7 +1221,7 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
           segmentPool,
           segCount,
           _accentColor,
-          st.pulseIntensity,
+          st.pulseIntensity * (1 + activeAudioPulse * 0.35),
           simTime
         );
       }
@@ -1130,18 +1354,24 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
         instancedMesh.instanceColor.needsUpdate = true;
       }
 
-      // 6. Update Post-Processing uniforms & render
+      // 6. Update Post-Processing uniforms, Auto-Focus Bokeh & render
       if (composer && bloomPass && bokehPass && opticsPass) {
         bloomPass.threshold = st.bloomThreshold;
-        bloomPass.strength = st.bloomStrength;
+        bloomPass.strength = st.bloomStrength + activeAudioPulse * 0.14;
         const bokehUniforms = bokehPass.uniforms as Record<string, { value: number }>;
-        if (bokehUniforms.focus) bokehUniforms.focus.value = st.focusDistance;
+        if (bokehUniforms.focus) {
+          bokehUniforms.focus.value =
+            st.autoFocusLock && st.cameraMode === 'auto' && st.directorEnabled
+              ? directorState.focusDistance
+              : st.focusDistance;
+        }
         if (bokehUniforms.aperture) bokehUniforms.aperture.value = st.aperture;
         opticsPass.uniforms.uTime.value = simTime;
         opticsPass.uniforms.uVignette.value = st.vignetteStrength;
         opticsPass.uniforms.uAberration.value = st.chromaticAberration;
         opticsPass.uniforms.uAnamorphic.value = st.anamorphicStrength;
         opticsPass.uniforms.uGrain.value = st.filmGrain;
+        opticsPass.uniforms.uBeatFlash.value = activeAudioPulse;
         opticsPass.uniforms.uAccentColor.value.copy(_accentColor);
         composer.render();
       } else {
@@ -1194,10 +1424,16 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
       controls.dispose();
       cylinderGeo.dispose();
       fiberMaterial.dispose();
+      silkMeshObj.dispose();
+      reflector?.dispose();
+      fallbackMirrorMat?.dispose();
+      reflectorGeo?.dispose();
+      shadowCatcherGeo.dispose();
+      shadowCatcherMat.dispose();
       floorGeo.dispose();
       interferometerMat.dispose();
       stageRig.dispose();
-      lightCone.dispose();
+      projectorArray.dispose();
       gyroscope.dispose();
       exoskeleton.dispose();
       curlShards.dispose();
@@ -1261,6 +1497,29 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
 
   const peerWindowCount = Math.max(0, windows.length - 1);
 
+  const handleDropAudio = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const file = e.dataTransfer?.files?.[0];
+    if (!file) return;
+    const isAudio =
+      file.type.startsWith('audio/') ||
+      /\.(mp3|wav|ogg|flac|m4a|aac|webm)$/i.test(file.name);
+    if (!isAudio) {
+      setDropError('Unsupported file format — drop .mp3, .wav, .ogg, or .flac audio.');
+      return;
+    }
+    try {
+      setDropError(null);
+      const st = useSimStore.getState();
+      const name = await studioAudioEngine.loadFile(file);
+      studioAudioEngine.setPlaying(st.isPlaying);
+      st.setAudioTrackName(name);
+      st.setAudioMode('upload');
+    } catch {
+      setDropError('Could not decode audio track — try another audio file.');
+    }
+  };
+
   return (
     <div
       className="relative w-full h-full bg-[#040507] overflow-hidden select-none"
@@ -1270,8 +1529,14 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
       data-dance={danceStyle}
       data-motion={motionPreset}
       data-camera-mode={cameraMode}
+      data-director={directorEnabled ? 'on' : 'off'}
+      data-tone-curve={toneCurve}
+      data-audio-mode={audioMode}
+      data-cinema-matte={cinemaMatte ? 'on' : 'off'}
       data-entangled={isEntangled ? 'true' : 'false'}
       data-minimal={isMinimal ? 'true' : 'false'}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={handleDropAudio}
     >
       <div
         ref={mountRef}
@@ -1279,9 +1544,43 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
         data-testid="webgl-mount"
       />
 
+      {/* Optional 2.39:1 Cinema Aspect Matte Bars */}
+      {cinemaMatte && !hideHud && (
+        <>
+          <div
+            aria-hidden="true"
+            data-testid="cinema-matte-top"
+            className="pointer-events-none absolute top-0 left-0 right-0 h-[8.5%] bg-black z-10 border-b border-white/5 transition-all"
+          />
+          <div
+            aria-hidden="true"
+            data-testid="cinema-matte-bottom"
+            className="pointer-events-none absolute bottom-0 left-0 right-0 h-[8.5%] bg-black z-10 border-t border-white/5 transition-all"
+          />
+        </>
+      )}
+
+      {/* Inline Audio Recovery Notice */}
+      {dropError && !hideHud && (
+        <div
+          role="status"
+          className="absolute top-12 right-3 z-30 flex items-center gap-2 bg-[#1A1214]/95 border border-[#F43F5E]/50 px-3 py-1.5 text-[11px] font-mono text-[#FCA5A5]"
+        >
+          <span>{dropError}</span>
+          <button
+            type="button"
+            onClick={() => setDropError(null)}
+            aria-label="Dismiss audio error"
+            className="text-[#F43F5E] hover:text-[#EDEDED]"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+
       {/* Top-Right Telemetry & Live Phase-Space Oscilloscope HUD */}
       {!hideHud && (
-        <div className="pointer-events-none absolute top-3 right-3 z-10 flex items-center gap-3 bg-[#0A0A0A]/92 border border-[#222222] px-3 py-1.5 text-[11px] font-mono tabular-nums text-[#888888]">
+        <div className="pointer-events-none absolute top-3 right-3 z-20 flex items-center gap-3 bg-[#0A0A0A]/92 border border-[#222222] px-3 py-1.5 text-[11px] font-mono tabular-nums text-[#888888]">
           <span className="text-[#EDEDED] uppercase">
             {rigType}
           </span>
@@ -1373,7 +1672,9 @@ export const StringCharacter: React.FC<StringCharacterProps> = ({
       {/* Single-Window Entanglement Prompt */}
       {!isMinimal && peerWindowCount === 0 && !dismissedPrompt && (
         <div
-          className="absolute bottom-3 left-3 z-10 flex items-center gap-2.5 bg-[#111111]/95 border border-[#222222] px-3 py-2 text-xs text-[#888888]"
+          className={`absolute ${
+            cinemaMatte && !hideHud ? 'bottom-[10.5%]' : 'bottom-3'
+          } left-3 z-20 flex items-center gap-2.5 bg-[#111111]/95 border border-[#222222] px-3 py-2 text-xs text-[#888888] transition-all`}
           data-testid="single-window-prompt"
         >
           <span>

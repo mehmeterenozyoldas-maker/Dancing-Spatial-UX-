@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Play,
   Pause,
@@ -11,8 +11,14 @@ import {
   PanelRight,
   Workflow,
   Columns2,
+  Music2,
+  Upload,
+  Volume2,
+  VolumeX,
+  X,
 } from 'lucide-react';
 import { useSimStore } from '../store/useSimStore';
+import { studioAudioEngine } from '../audio/audioEngine';
 
 interface TopBarProps {
   windowCount: number;
@@ -34,6 +40,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   const toggleEntangled = useSimStore((s) => s.toggleEntangled);
   const setIsMetapromptOpen = useSimStore((s) => s.setIsMetapromptOpen);
 
+  const audioMode = useSimStore((s) => s.audioMode);
+  const setAudioMode = useSimStore((s) => s.setAudioMode);
+  const audioMuted = useSimStore((s) => s.audioMuted);
+  const setAudioMuted = useSimStore((s) => s.setAudioMuted);
+  const setAudioTrackName = useSimStore((s) => s.setAudioTrackName);
+  const danceBpm = useSimStore((s) => s.danceBpm);
+
   const isLeftSidebarOpen = useSimStore((s) => s.isLeftSidebarOpen);
   const setIsLeftSidebarOpen = useSimStore((s) => s.setIsLeftSidebarOpen);
   const isRightSidebarOpen = useSimStore((s) => s.isRightSidebarOpen);
@@ -41,17 +54,59 @@ export const TopBar: React.FC<TopBarProps> = ({
   const isNodeEditorOpen = useSimStore((s) => s.isNodeEditorOpen);
   const setIsNodeEditorOpen = useSimStore((s) => s.setIsNodeEditorOpen);
 
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [audioError, setAudioError] = useState<string | null>(null);
+
+  const handleToggleSynth = () => {
+    setAudioError(null);
+    const next = audioMode === 'synth' ? 'off' : 'synth';
+    studioAudioEngine.setBpm(danceBpm);
+    studioAudioEngine.setPlaying(isPlaying);
+    studioAudioEngine.setMode(next);
+    setAudioMode(next);
+  };
+
+  const handleToggleMute = () => {
+    const next = !audioMuted;
+    studioAudioEngine.setMuted(next);
+    setAudioMuted(next);
+  };
+
+  const handleUploadAudio = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const isAudio =
+      file.type.startsWith('audio/') ||
+      /\.(mp3|wav|ogg|flac|m4a|aac|webm)$/i.test(file.name);
+    if (!isAudio) {
+      setAudioError('Unsupported audio format');
+      e.target.value = '';
+      return;
+    }
+    try {
+      setAudioError(null);
+      const name = await studioAudioEngine.loadFile(file);
+      studioAudioEngine.setPlaying(isPlaying);
+      setAudioTrackName(name);
+      setAudioMode('upload');
+    } catch {
+      setAudioError('Audio decode failed');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   return (
-    <header className="h-11 bg-[#111111] border-b border-[#222222] px-3 flex items-center justify-between gap-4 shrink-0 select-none">
+    <header className="h-11 bg-[#111111] border-b border-[#222222] px-3 flex items-center justify-between gap-3 shrink-0 select-none overflow-x-auto">
       {/* Left: Brand & View Menu */}
-      <div className="flex items-center gap-5 min-w-0">
+      <div className="flex items-center gap-4 min-w-0">
         <span className="text-sm font-mono font-semibold tracking-wider text-[#EDEDED] whitespace-nowrap shrink-0">
           NØDE 2035
         </span>
 
         <nav
           aria-label="Workspace panels"
-          className="hidden md:flex items-center gap-1"
+          className="hidden lg:flex items-center gap-1"
         >
           <button
             type="button"
@@ -97,8 +152,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         </nav>
       </div>
 
-      {/* Center: Transport Controls */}
-      <div className="flex items-center gap-1.5 bg-[#0A0A0A] border border-[#222222] px-1.5 py-0.5">
+      {/* Center: Transport & Studio Audio Controls */}
+      <div className="flex items-center gap-1.5 bg-[#0A0A0A] border border-[#222222] px-1.5 py-0.5 shrink-0">
         <button
           type="button"
           onClick={togglePlaying}
@@ -141,6 +196,79 @@ export const TopBar: React.FC<TopBarProps> = ({
           <option value={1.0} className="bg-[#111111]">1.0x</option>
           <option value={1.5} className="bg-[#111111]">1.5x</option>
         </select>
+
+        <span aria-hidden="true" className="h-3.5 w-px bg-[#222222]" />
+
+        <button
+          type="button"
+          onClick={handleToggleSynth}
+          aria-pressed={audioMode === 'synth'}
+          className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono transition-colors whitespace-nowrap ${
+            audioMode === 'synth'
+              ? 'bg-[#F5A623]/15 text-[#F5A623]'
+              : 'text-[#888888] hover:text-[#EDEDED]'
+          }`}
+          data-testid="synth-toggle"
+        >
+          <Music2 className="w-3 h-3" aria-hidden="true" />
+          <span>{audioMode === 'synth' ? 'SYNTH ON' : 'SYNTH'}</span>
+        </button>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="audio/*"
+          onChange={handleUploadAudio}
+          className="hidden"
+          aria-label="Upload audio track"
+          data-testid="audio-file-input"
+        />
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-mono transition-colors whitespace-nowrap ${
+            audioMode === 'upload'
+              ? 'bg-[#6BA6FF]/15 text-[#6BA6FF]'
+              : 'text-[#888888] hover:text-[#EDEDED]'
+          }`}
+          data-testid="load-audio-btn"
+        >
+          <Upload className="w-3 h-3" aria-hidden="true" />
+          <span>TRACK</span>
+        </button>
+
+        {audioMode !== 'off' && (
+          <button
+            type="button"
+            onClick={handleToggleMute}
+            aria-label={audioMuted ? 'Unmute audio' : 'Mute audio'}
+            aria-pressed={audioMuted}
+            className="p-1 text-[#888888] hover:text-[#EDEDED] transition-colors"
+          >
+            {audioMuted ? (
+              <VolumeX className="w-3 h-3 text-[#F43F5E]" aria-hidden="true" />
+            ) : (
+              <Volume2 className="w-3 h-3 text-[#F5A623]" aria-hidden="true" />
+            )}
+          </button>
+        )}
+
+        {audioError && (
+          <span
+            role="status"
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#F43F5E]/15 border border-[#F43F5E]/40 text-[10px] font-mono text-[#FCA5A5] whitespace-nowrap"
+          >
+            <span>{audioError}</span>
+            <button
+              type="button"
+              onClick={() => setAudioError(null)}
+              aria-label="Dismiss audio upload error"
+              className="hover:text-[#EDEDED]"
+            >
+              <X className="w-2.5 h-2.5" />
+            </button>
+          </span>
+        )}
       </div>
 
       {/* Right: Metaprompt, Entanglement Toggle, New Viewport */}
